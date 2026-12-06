@@ -757,10 +757,12 @@ async function deleteProject(p) {
 
 // Stage columns (vijay40's fork): `doing` drawn as one column per stage tag, like stage:build.
 // Tasks stay in doing on the server; their tag says which column. Set in Settings, kept per
-// browser. Only the page changes, so the data stays stock Kanzo.
+// browser, with foreman's stages by default. Only the page changes, so the data stays stock Kanzo.
 const STAGE = "stage:";
+// foreman's stages unless Settings says otherwise; an empty field turns the columns off.
+const DEFAULT_STAGES = "build,qa,code-review";
 function stages() {
-  return (localStorageGet("kanzo.stages") || "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+  return (localStorageGet("kanzo.stages") ?? DEFAULT_STAGES).split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
 }
 function stageOf(t) {
   const tag = t.tags.find((x) => x.startsWith(STAGE));
