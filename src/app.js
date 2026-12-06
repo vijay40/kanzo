@@ -755,8 +755,44 @@ async function deleteProject(p) {
   } catch (err) { toast(err.message); }
 }
 
+// Stage columns (vijay40's fork): `doing` drawn as one column per stage tag, like stage:build.
+// Tasks stay in doing on the server; their tag says which column. Set in Settings, kept per
+// browser. Only the page changes, so the data stays stock Kanzo.
+const STAGE = "stage:";
+function stages() {
+  return (localStorageGet("kanzo.stages") || "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+}
+function stageOf(t) {
+  const tag = t.tags.find((x) => x.startsWith(STAGE));
+  return tag ? tag.slice(STAGE.length) : "";
+}
+// What the board draws: each status, with doing split in its stages when Settings lists some.
+// `stage` is "" for the plain doing column, which holds doing tasks with no listed stage.
+function viewColumns(statuses) {
+  const list = stages();
+  if (!list.length) return statuses.map((s) => ({ id: s, status: s }));
+  return statuses.flatMap((s) => (s !== "doing" ? [{ id: s, status: s }]
+    : [{ id: s, status: s, stage: "" }, ...list.map((stage) => ({ id: `doing:${stage}`, status: s, stage }))]));
+}
+function inColumn(t, c) {
+  if (t.status !== c.status) return false;
+  if (c.stage === undefined) return true;
+  const stage = stageOf(t);
+  return c.stage ? stage === c.stage : !stages().includes(stage);
+}
+function stageTitle(stage) {
+  const words = stage.replace(/[-_]/g, " ");
+  return words.length <= 2 ? words.toUpperCase() : words[0].toUpperCase() + words.slice(1);
+}
+// After a drop on a doing column: the stage tag of that column, and none of the others.
+async function setStage(ids, stage) {
+  const remove = stages().filter((s) => s !== stage).map((s) => STAGE + s).join(",");
+  await api("POST", "/tasks/bulk", { ids, add_tags: stage ? STAGE + stage : "", remove_tags: remove });
+}
+
 function renderColumns() {
   const { statuses, projects, tasks } = state.board;
+  const view = viewColumns(statuses);
   const columns = $("#columns");
   const inList = isList() && projects.length > 0;
   columns.hidden = inList;
@@ -773,19 +809,19 @@ function renderColumns() {
   columns.style.display = "";
 
   // Build the columns once per layout so a refresh never wipes a half-typed task.
-  const layout = statuses.join(",") + "|" + state.project;
+  const layout = view.map((c) => c.id).join(",") + "|" + state.project;
   if (state.layout !== layout) {
     state.layout = layout;
-    columns.replaceChildren(...statuses.map((status) => {
+    columns.replaceChildren(...view.map(({ id, status, stage }) => {
       const collapsible = status === "backlog" || status === "done";
-      const col = el("section", { class: "column", "data-status": status },
+      const col = el("section", { class: "column", "data-status": id },
         el("h2", {},
-          statusIcon(status), tr(status),
+          statusIcon(status), stage ? stageTitle(stage) : tr(status),
           el("span", { class: "count" }),
           collapsible ? el("button", { class: "collapse", onclick: (e) => { e.stopPropagation(); setCollapsed(status, !isCollapsed(status)); } }) : null),
         el("div", { class: "cards" }),
       );
-      wireDrop(col, col.querySelector(".cards"), status);
+      wireDrop(col, col.querySelector(".cards"), status, stage);
       if (collapsible) col.addEventListener("click", () => { if (isCollapsed(status)) setCollapsed(status, false); });
       return col;
     }));
@@ -809,10 +845,10 @@ function renderColumns() {
   if (inList) {
     renderList(tasks.filter((t) => !humanOnly || t.human), all, more);
   } else {
-    for (const status of statuses) {
-      const col = columns.querySelector(`[data-status="${CSS.escape(status)}"]`);
-      const mine = tasks.filter((t) => t.status === status && (!humanOnly || t.human));
-      const last = status === statuses[statuses.length - 1];
+    for (const c of view) {
+      const col = columns.querySelector(`[data-status="${CSS.escape(c.id)}"]`);
+      const mine = tasks.filter((t) => inColumn(t, c) && (!humanOnly || t.human));
+      const last = c === view[view.length - 1];
       const count = mine.length + (!last || filtered ? 0 : hiddenDone);
       col.querySelector("h2 .count").textContent = count ? String(count) : "";
       col.querySelector(".cards").replaceChildren(...(last && more ? [more] : []), ...mine.map((t) => card(t, all)));
@@ -1243,7 +1279,7 @@ function card(t, showProject, row) {
   return node;
 }
 
-function wireDrop(col, list, status) {
+function wireDrop(col, list, status, stage) {
   const line = el("div", { class: "drop-line" });
   const cardAfter = (y) => {
     const cards = [...list.querySelectorAll(".card:not(.dragging)")];
@@ -1279,6 +1315,7 @@ function wireDrop(col, list, status) {
       });
       try {
         await api("POST", "/tasks/move", { ids, status, before });
+        if (stage !== undefined) await setStage(ids, stage);
         if (ids.includes(state.task)) refreshTask();
       } catch (err) { toast(err.message); }
       await landed;
@@ -1289,6 +1326,7 @@ function wireDrop(col, list, status) {
     line.remove();
     try {
       await api("POST", `/tasks/${id}/move`, { status, before });
+      if (stage !== undefined) await setStage([id], stage);
       if (state.task === id) refreshTask();
     } catch (err) { toast(err.message); }
     loadBoard();
@@ -2325,6 +2363,7 @@ $("#settings").addEventListener("click", toggleSettingsMenu);
 function openSettings(section = "board") {
   closeMenu();
   $("#settings-backlog").checked = state.board?.statuses.includes("backlog") ?? false;
+  $("#settings-stages").value = stages().join(", ");
   // A board on an older version sends no events_kept.
   $("#settings-events-kept").value = state.board?.events_kept ?? 1000;
   $("#settings-notify-row").hidden = !canNotify();
@@ -2377,6 +2416,12 @@ async function saveSetting(box, fields) {
   } catch (err) { box.checked = !box.checked; toast(err.message); }
 }
 $("#settings-backlog").addEventListener("change", (e) => saveSetting(e.target, { backlog: e.target.checked }));
+$("#settings-stages").addEventListener("change", (e) => {
+  localStorageSet("kanzo.stages", e.target.value);
+  localStorageSet("kanzo.stages", stages().join(","));
+  state.layout = "";
+  render();
+});
 $("#settings-events-kept").addEventListener("change", async (e) => {
   try {
     await api("PATCH", "/settings", { events_kept: Number(e.target.value) });
